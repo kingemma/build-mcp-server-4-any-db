@@ -74,6 +74,14 @@ const KIND_RELATION = 'relation';
  * 唯一能表达「这个问题跨这几张表、这么连」的地方。
  */
 const KIND_EXAMPLE = 'example';
+/**
+ * 时序信号：传感器 / 机器人 / 机械臂的某一条测量通道。
+ * 它不是关系表的一列（原始数据写 ClickHouse），所以单独成类；payload 用
+ * stream id 引用平台里的流元数据，本体只描述语义、不复制数据点。
+ */
+const KIND_SIGNAL = 'signal';
+/** 非结构化资产：文档 / 图像 / 音视频 / 日志，原文落数据目录，这里只描述语义 */
+const KIND_ASSET = 'asset';
 
 const KINDS = [
   KIND_CONCEPT,
@@ -82,13 +90,24 @@ const KINDS = [
   KIND_METRIC,
   KIND_RELATION,
   KIND_EXAMPLE,
+  KIND_SIGNAL,
+  KIND_ASSET,
 ];
 
 /** 规则强度：info 只是说明，enforce 是硬约束 */
 const SEVERITIES = ['info', 'warn', 'enforce'];
 
-/** 渲染顺序：先建立词汇，再讲实体，然后是关系与约束，最后是口径与例子 */
-const RENDER_ORDER = [KIND_TERM, KIND_CONCEPT, KIND_RELATION, KIND_RULE, KIND_METRIC, KIND_EXAMPLE];
+/** 渲染顺序：先建立词汇，再讲实体与关系，然后是约束与口径，最后是多模态数据与例子 */
+const RENDER_ORDER = [
+  KIND_TERM,
+  KIND_CONCEPT,
+  KIND_RELATION,
+  KIND_RULE,
+  KIND_METRIC,
+  KIND_SIGNAL,
+  KIND_ASSET,
+  KIND_EXAMPLE,
+];
 
 const KIND_TITLES = {
   [KIND_TERM]: '术语表',
@@ -97,6 +116,8 @@ const KIND_TITLES = {
   [KIND_RULE]: '业务规则',
   [KIND_METRIC]: '指标口径',
   [KIND_EXAMPLE]: '样例问答',
+  [KIND_SIGNAL]: '时序信号',
+  [KIND_ASSET]: '数据资产',
 };
 
 /**

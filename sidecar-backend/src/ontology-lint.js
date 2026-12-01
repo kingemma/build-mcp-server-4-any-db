@@ -155,6 +155,18 @@ const RULES = [
     title: '关系没有标明两端',
   },
   {
+    id: 'signal-no-stream',
+    level: 'error',
+    needsSchema: false,
+    title: '时序信号没有绑定流',
+  },
+  {
+    id: 'asset-no-ref',
+    level: 'error',
+    needsSchema: false,
+    title: '数据资产没有绑定文件元数据',
+  },
+  {
     id: 'relation-edge',
     level: 'error',
     needsSchema: true,
@@ -483,6 +495,28 @@ function lintOntology(entries, { schema = null, schemaSource = null } = {}) {
           )
         );
       }
+    }
+
+    // 多模态条目必须引用形态元数据：本体只装语义，原始数据不能复制进正文
+    if (entry.kind === 'signal' && !String(entry.payload?.stream ?? '').trim()) {
+      findings.push(
+        issue(
+          entry,
+          rulesById.get('signal-no-stream'),
+          '时序信号没有绑定流 id',
+          'payload.stream 填 data_stream 的 id，数据点由查询工具按该流取'
+        )
+      );
+    }
+    if (entry.kind === 'asset' && !String(entry.payload?.asset ?? '').trim()) {
+      findings.push(
+        issue(
+          entry,
+          rulesById.get('asset-no-ref'),
+          '数据资产没有绑定资产 id',
+          'payload.asset 填 data_asset 的 id，原始文件在数据目录按该 id 定位'
+        )
+      );
     }
 
     // 关系：两端写全、且能对上真实 schema。这是「同一张表三条外键」的解法

@@ -22,8 +22,19 @@ const PAYLOAD_KEYS = {
   relation: ['from', 'to', 'cardinality', 'alias'],
   rule: ['mode', 'on', 'predicate'],
   metric: ['graphql', 'grain', 'unit', 'window'],
+  signal: ['stream', 'unit', 'samplingHz', 'window', 'aggregation'],
+  asset: ['asset', 'mime', 'excerpt'],
   example: ['notes', 'expect'],
 };
+
+/**
+ * 引用形态元数据的 id：LLM 可能给数字，人工表单可能给字符串，两者都接受。
+ * 这不是类型宽松，而是两个入口的真实形状本来就不一样。
+ */
+function normalizeRef(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return String(Math.trunc(value));
+  return text(value);
+}
 
 /**
  * 规则的可执行形态。
@@ -217,6 +228,30 @@ function normalizePayload(kind, raw) {
     }
     const window = normalizeWindow(raw.window);
     if (window) out.window = window;
+    return out;
+  }
+
+  if (kind === 'signal') {
+    const stream = normalizeRef(raw.stream);
+    if (stream !== '') out.stream = stream;
+    for (const key of ['unit', 'aggregation']) {
+      const value = text(raw[key]);
+      if (value !== '') out[key] = value;
+    }
+    const sampling = Number(raw.samplingHz);
+    if (Number.isFinite(sampling) && sampling > 0) out.samplingHz = sampling;
+    const window = normalizeWindow(raw.window);
+    if (window) out.window = window;
+    return out;
+  }
+
+  if (kind === 'asset') {
+    const asset = normalizeRef(raw.asset);
+    if (asset !== '') out.asset = asset;
+    for (const key of ['mime', 'excerpt']) {
+      const value = text(raw[key]);
+      if (value !== '') out[key] = value;
+    }
     return out;
   }
 

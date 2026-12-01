@@ -25,6 +25,8 @@ const { probeConnection } = require('./connection-probe');
 const { discoverSchema, listTables } = require('./schema');
 const { GraphJinSupervisor, resolveGraphJinBinary } = require('./supervisor');
 const { pickFreePort } = require('./graphjin-process');
+const { ModalityStore } = require('./modality-store');
+const modalityBridge = require('./modality-bridge');
 const { createDemoProject, DEMO_APP_NAME, DEMO_CONNECTIONS } = require('./demo');
 const {
   buildSourceAccessConfig,
@@ -574,10 +576,17 @@ function createRouter({
   ontology = null,
   ontologyStaging = null,
   databaseAccess = null,
+  modality = null,
   selfPort = null,
 }) {
   const router = new RpcRouter();
   const services = supervisor ?? new GraphJinSupervisor();
+
+  /** 模态元数据只在 createBackend 里装配；单测可省略 */
+  const modalityStore = () => {
+    if (!modality) throw RpcError.invalidParams('模态存储未初始化');
+    return modality;
+  };
 
   /** 连接存储只在 createBackend 里装配，单测里可以省略 */
   const connectionStore = () => {
@@ -1027,7 +1036,14 @@ function createRouter({
       if (!modelConfig) {
         throw RpcError.invalidParams('未配置任何 LLM 模型，请先在「设置 → LLM 设置」中添加');
       }
-      const result = await generateOntology({ schema, database, modelConfig, schemaSource: source });
+      const result = await generateOntology({
+        schema,
+        database,
+        modelConfig,
+        schemaSource: source,
+        // 时序流与文件摘要与关系 schema 一起喂给模型；没有它们时行为与以前完全一致
+        modality: modality ? modality.digest() : null,
+      });
       // 先清掉这个库的旧草稿，再落新一批：草稿永远等于最新一次生成
       const batchId = `gen-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
       ontologyStagingStore().clearDatabase(database);
@@ -1076,6 +1092,77 @@ function createRouter({
       if (!Number.isInteger(id)) throw RpcError.invalidParams('id 必须是整数');
       return { removed: ontologyStagingStore().remove(id) };
     })
+
+    // ---- 多模态数据 ----
+    // 形态元数据进 SQLite；时序点写 ClickHouse，原始文件落数据目录。
+    // 不把这些数据塞进 dev.yml sources：GraphJin 的 query_catalog 会把点表当业务表，
+    // 那样生成本体时就会把传感器采样当成普通关系数据来解读。
+    .register('modality.sources.list', () => ({ sources: modalityStore().listSources() }))
+    .register('modality.sources.add', (params) => ({ source: modalityStore().addSource(params) }))
+    .register('modality.sources.remove', (params) => ({
+      result: modalityStore().removeSource(params?.id),
+    }))
+    .register('modality.streams.list', () => ({ streams: modalityStore().listStreams() }))
+    .register('modality.streams.add', (params) => ({ stream: modalityStore().addStream(params) }))
+    .register('modality.streams.remove', (params) => ({
+      result: modalityStore().removeStream(params?.id),
+    }))
+    .register('modality.assets.list', () => ({ assets: modalityStore().listAssets() }))
+    .register('modality.assets.add', async (params) => {
+      const base64 = String(params?.contentBase64 ?? '');
+      if (!base64) throw RpcError.invalidParams('缺少 contentBase64');
+      const buffer = Buffer.from(base64, 'base64');
+      const meta = modalityBridge.extractFileMeta({ name: params?.name, mime: params?.mime, buffer });
+      const token = require('node:crypto').randomUUID();
+      const file = modalityBridge.saveAssetFile(token, meta.name, buffer);
+      const asset = modalityStore().addAsset({ ...meta, size: buffer.length, path: file });
+      return { asset };
+    })
+    .register('modality.assets.remove', (params) => {
+      const store = modalityStore();
+      const asset = store.getAsset(params?.id);
+      if (!asset) throw RpcError.invalidParams(`资产 ${params?.id} 不存在`);
+      modalityBridge.removeAssetFile(asset.path);
+      return { result: store.removeAsset(params.id) };
+    })
+    .register('modality.timeseries.probe', async (params) => {
+      const source = modalityStore().getSource(params?.sourceId);
+      if (!source) throw RpcError.invalidParams(`时序库 ${params?.sourceId} 不存在`);
+      try {
+        return { ok: true, ...(await modalityBridge.probeSource(source)) };
+      } catch (error) {
+        return { ok: false, reason: error.message };
+      }
+    })
+    .register('modality.timeseries.ingest', async (params) => {
+      const source = modalityStore().getSource(params?.sourceId);
+      if (!source) throw RpcError.invalidParams(`时序库 ${params?.sourceId} 不存在`);
+      const points = Array.isArray(params?.points) ? params.points : [];
+      for (const point of points) {
+        const entityId = String(point.entityId ?? point.entity_id ?? '').trim();
+        const signal = String(point.signal ?? '').trim();
+        if (!entityId || !signal) throw RpcError.invalidParams('每个点都需要 entityId / signal');
+        // 流元数据是本体生成的输入，导入时顺手登记，不必让用户再填一遍
+        modalityStore().addStream({
+          sourceId: source.id,
+          entityId,
+          entityType: point.entityType ?? point.entity_type ?? '',
+          signal,
+          unit: point.unit ?? '',
+          samplingHz: point.samplingHz ?? point.sampling_hz ?? 0,
+          tags: point.tags ?? {},
+        });
+      }
+      const result = await modalityBridge.ingestTimeseries(source, points);
+      return { result };
+    })
+    .register('modality.timeseries.query', async (params) => {
+      const source = modalityStore().getSource(params?.sourceId);
+      if (!source) throw RpcError.invalidParams(`时序库 ${params?.sourceId} 不存在`);
+      return { rows: await modalityBridge.queryTimeseries(source, params) };
+    })
+    .register('modality.digest', () => ({ digest: modalityStore().digest() }))
+
     // 值域扫描：只取一列的前若干行，去重后建议字典。
     // 用 admin 身份读：平台自己发现 schema 也是 admin；扫描本身只回低基数列的取值，
     // 且必须由人逐列触发，不做后台遍历
@@ -1782,6 +1869,7 @@ async function createBackend({ dbPath } = {}) {
   const ontologyStaging = new OntologyStagingStore(resolvedDbPath);
   const snapshots = new SnapshotStore(resolvedDbPath);
   const databaseAccess = new DatabaseAccessStore(resolvedDbPath);
+  const modality = new ModalityStore(resolvedDbPath);
   const supervisor = new GraphJinSupervisor();
   // 端口要 listen 之后才知道，而路由先建：留给 AI Demo 回调自己的网关用
   let server = null;
@@ -1794,6 +1882,7 @@ async function createBackend({ dbPath } = {}) {
     ontology,
     ontologyStaging,
     databaseAccess,
+    modality,
     selfPort: () => server?.address()?.port ?? 0,
   });
   // 本体论的取用按角色过滤：被屏蔽 / 仅管理员可见的表，它的语义也不该送出去。
@@ -1803,9 +1892,46 @@ async function createBackend({ dbPath } = {}) {
     projectDir: () => supervisor.status?.().projectDir ?? null,
   });
 
+  /**
+   * 多模态工具的取数口。平台只托管一个时序库配置时取第一个；没有配置时给空结果，
+   * 让模型看到「没有数据」而不是拿到一条报错把整轮对话打断。
+   */
+  const modalityProvider = {
+    async queryTimeseries(params) {
+      const source = modality.listSources()[0];
+      if (!source) return { rows: [] };
+      return modalityBridge.queryTimeseries(source, params);
+    },
+    searchAssets({ query = '', kind = '' } = {}) {
+      const terms = String(query)
+        .toLowerCase()
+        .split(/\s+/)
+        .filter(Boolean);
+      const items = modality
+        .listAssets()
+        .filter((asset) => !kind || asset.kind === kind)
+        .map((asset) => {
+          const haystack = [
+            asset.name,
+            asset.mime,
+            asset.excerpt,
+            ...(asset.metadata ?? []).map((item) => item.value),
+          ]
+            .join(' ')
+            .toLowerCase();
+          const hits = terms.filter((term) => haystack.includes(term));
+          return { ...asset, reason: hits.length > 0 ? `命中 ${hits.join(' / ')}` : '' };
+        })
+        .filter((asset) => terms.length === 0 || asset.reason !== '')
+        .slice(0, 10);
+      return { items };
+    },
+  };
+
   const gateway = createMcpGateway({
     secret: jwtSecret,
     resolveTarget: () => supervisor.status().baseUrl ?? null,
+    modality: modalityProvider,
     // 没有维护条目、或该角色看不到任何条目时返回 null，网关保持纯透传
     ontology: ontologyProvider,
   });

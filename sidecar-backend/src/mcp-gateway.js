@@ -91,6 +91,44 @@ const DESCRIBE_TOOL = {
   },
 };
 
+/** 时序数据查询：本体里的 signal 条目说明查哪个实体/信号，这里取真实数据点 */
+const TIMESERIES_TOOL = {
+  name: 'query_timeseries',
+  description:
+    'Read raw time-series points from the configured time-series database (sensor, robot, robotic-arm and other signals). Use it after reading the signal section of the business ontology: pass the entity id and signal named there, plus an optional time range. Results are newest first. This is not a GraphQL query — the points do not live in GraphJin.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      entityId: { type: 'string', description: 'Device / robot / asset id, as written in the ontology.' },
+      signal: { type: 'string', description: 'Signal name, as written in the ontology.' },
+      entityType: { type: 'string', description: 'Optional: narrow by device type.' },
+      from: { type: 'string', description: 'Optional: inclusive start, ISO 8601 or YYYY-MM-DD HH:MM:SS.' },
+      to: { type: 'string', description: 'Optional: inclusive end.' },
+      limit: { type: 'integer', minimum: 1, maximum: 5000, description: 'Optional: max rows, default 200.' },
+    },
+    required: ['entityId', 'signal'],
+    additionalProperties: false,
+  },
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+};
+
+/** 非结构化资产检索：确定性分词匹配，不依赖向量库 */
+const ASSET_TOOL = {
+  name: 'search_data_assets',
+  description:
+    'Find unstructured data assets (manuals, images, audio, video, logs) by name, metadata or extracted text. Returns matching records with why they matched and where the original file lives; it does not return file bytes. Use it when an ontology asset entry points at a document you need to inspect.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      query: { type: 'string', description: 'Words from the question or the asset name.' },
+      kind: { type: 'string', description: 'Optional: document / image / audio / video / log.' },
+    },
+    required: ['query'],
+    additionalProperties: false,
+  },
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+};
+
 /**
  * GraphJin 自带一个 agent 工具，它跑在 GraphJin 进程里，看不见平台注入的本体论。
  *
@@ -417,7 +455,13 @@ function readBody(request) {
  * @param {Function} [options.ontology] 返回 {document, entries, renderFor}；没有维护本体论时返回 null
  * @returns {{path: string, handle: Function}}
  */
-function createMcpGateway({ resolveTarget, secret, verify = verifyToken, ontology = null }) {
+function createMcpGateway({
+  resolveTarget,
+  secret,
+  verify = verifyToken,
+  ontology = null,
+  modality = null,
+}) {
   return {
     path: MCP_PATH,
 
@@ -485,6 +529,69 @@ function createMcpGateway({ resolveTarget, secret, verify = verifyToken, ontolog
         return;
       }
 
+      // 多模态工具由平台自己答：点数据在 ClickHouse、原文在数据目录，都不经过 GraphJin
+      if (modality && message?.method === 'tools/call') {
+        const args = message.params.arguments ?? {};
+        if (message.params?.name === TIMESERIES_TOOL.name) {
+          try {
+            const result = await modality.queryTimeseries(args);
+            const rows = result?.rows ?? [];
+            const text =
+              rows.length === 0
+                ? '没有匹配的时间点；检查实体 id、信号名与时间范围。'
+                : rows
+                    .map(
+                      (row) =>
+                        `${row.ts}  ${row.entity_id}/${row.signal} = ${row.value} ` +
+                        `${JSON.stringify(row.tags ?? {})}`
+                    )
+                    .join('\n');
+            sendToolResult(response, message, {
+              text,
+              isError: false,
+              structuredContent: { kind: 'time-series', count: rows.length, rows },
+            });
+          } catch (error) {
+            sendToolResult(response, message, {
+              text: `查询时序数据失败：${error.message}`,
+              isError: true,
+              structuredContent: { kind: 'time-series', error: error.message },
+            });
+          }
+          return;
+        }
+        if (message.params?.name === ASSET_TOOL.name) {
+          try {
+            const result = modality.searchAssets({
+              query: typeof args.query === 'string' ? args.query : '',
+              kind: typeof args.kind === 'string' ? args.kind : '',
+            });
+            const items = result?.items ?? [];
+            const text =
+              items.length === 0
+                ? '没有匹配的数据资产。'
+                : items
+                    .map(
+                      (item) =>
+                        `- ${item.name}（${item.kind}, ${item.mime}）id=${item.id} 命中：${item.reason} 原文：${item.path}`
+                    )
+                    .join('\n');
+            sendToolResult(response, message, {
+              text,
+              isError: false,
+              structuredContent: { kind: 'data-assets', count: items.length, items },
+            });
+          } catch (error) {
+            sendToolResult(response, message, {
+              text: `检索数据资产失败：${error.message}`,
+              isError: true,
+              structuredContent: { kind: 'data-assets', error: error.message },
+            });
+          }
+          return;
+        }
+      }
+
       const target = resolveTarget();
       if (!target) {
         rpcError(response, 503, 'GraphJin 未运行，请先在平台里启动');
@@ -517,7 +624,7 @@ function createMcpGateway({ resolveTarget, secret, verify = verifyToken, ontolog
       // 本体论注入：initialize 带 instructions（模型无需调用就拿到语境），
       // tools/list 追加工具（需要时能主动读）。没有维护本体论时走原样透传。
       const mergeOntology =
-        business !== null &&
+        (business !== null || modality !== null) &&
         request.method === 'POST' &&
         (message?.method === 'initialize' || message?.method === 'tools/list');
 
@@ -544,14 +651,24 @@ function createMcpGateway({ resolveTarget, secret, verify = verifyToken, ontolog
           const existing = typeof merged.result.instructions === 'string' ? merged.result.instructions : '';
           // 握手只给目录：它是每次会话的固定成本，全文按需取。
           // 没有目录（旧调用方）时退回全文，保证升级期间不丢能力。
-          const handshake = business.catalog || business.document;
-          merged.result.instructions = existing ? `${existing}\n\n${handshake}` : handshake;
+          const additions = [];
+          if (business) additions.push(business.catalog || business.document);
+          if (modality) {
+            additions.push(
+              'Time-series and unstructured data tools are available: use query_timeseries for sensor / robot / robotic-arm signals and search_data_assets for documents, images and logs. Read the signal / asset sections of the business ontology before calling them.'
+            );
+          }
+          if (additions.length > 0) {
+            merged.result.instructions = existing
+              ? `${existing}\n\n${additions.join('\n\n')}`
+              : additions.join('\n\n');
+          }
         }
         if (message.method === 'tools/list') {
           merged.result.tools = [
             ...annotateUpstreamTools(merged.result.tools),
-            ONTOLOGY_TOOL,
-            DESCRIBE_TOOL,
+            ...(business ? [ONTOLOGY_TOOL, DESCRIBE_TOOL] : []),
+            ...(modality ? [TIMESERIES_TOOL, ASSET_TOOL] : []),
           ];
         }
       }
@@ -567,6 +684,8 @@ module.exports = {
   ONTOLOGY_TOOL,
   DESCRIBE_TOOL_NAME,
   DESCRIBE_TOOL,
+  TIMESERIES_TOOL,
+  ASSET_TOOL,
   AGENT_TOOL_NAME,
   annotateUpstreamTools,
 };

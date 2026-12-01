@@ -66,7 +66,20 @@ const CATEGORY_GUIDES = {
     task: '根据外键生成业务关系：给关系起业务名，写清两端与基数。',
     payload: 'from({ table, column }), to({ table, column }), cardinality(many-to-one|one-to-many|many-to-many|one-to-one), alias',
   },
+  signal: {
+    scope: 'modality',
+    task: '为这些时序信号生成条目：写清它测的是什么、单位与采样口径；stream 必须填给出的 id，不要编造。',
+    payload: 'stream（给出的 id）, unit, samplingHz, window({ column, tz, period }), aggregation',
+  },
+  asset: {
+    scope: 'modality',
+    task: '为这些数据资产生成条目：从名称与文本片段判断它是什么业务材料；asset 必须填给出的 id。',
+    payload: 'asset（给出的 id）, mime, excerpt',
+  },
 };
+
+/** 多模态条目比表短得多，一批可以多放几条 */
+const MODALITY_PER_BATCH = 20;
 
 function tableRef(table) {
   return [table.database, table.schema, table.name].filter(Boolean).join('.');
@@ -95,6 +108,33 @@ function renderRelationLines(relationships) {
       const to = [rel.toDatabase, rel.toSchema, rel.toTable, rel.toColumn].filter(Boolean).join('.');
       return `- 外键 ${from} → ${to}`;
     })
+    .join('\n');
+}
+
+/** 时序流 → prompt 行；只描述形态，不把原始点塞进上下文 */
+function renderStreamLines(streams) {
+  return streams
+    .map((item) => {
+      const parts = [
+        `id=${item.id}`,
+        `实体=${[item.entityType, item.entityId].filter(Boolean).join('/')}`,
+        `信号=${item.signal}`,
+        `单位=${item.unit || '未知'}`,
+        `采样=${item.samplingHz || 0}Hz`,
+      ];
+      if (item.tags && Object.keys(item.tags).length > 0) {
+        parts.push(`标签=${JSON.stringify(item.tags)}`);
+      }
+      if (item.description) parts.push(`说明=${item.description}`);
+      return `- ${parts.join(' ')}`;
+    })
+    .join('\n');
+}
+
+/** 数据资产 → prompt 行；片段已由规则提取，是唯一进入模型的原文 */
+function renderAssetLines(assets) {
+  return assets
+    .map((item) => `- id=${item.id} 名称=${item.name} 类型=${item.kind} MIME=${item.mime} 片段=${item.excerpt || '无'}`)
     .join('\n');
 }
 
@@ -245,6 +285,7 @@ function dedupeEntries(entries) {
  * @param {Function} [params.chatFn] 注入用，测试可替换
  * @param {number} [params.tablesPerBatch] 每批表数，默认取环境变量 / 12
  * @param {number} [params.relationsPerBatch] 每批外键数，默认取环境变量 / 40
+ * @param {Object} [params.modality] 多模态形态摘要（streams / assets），来自 ModalityStore.digest()
  * @returns {Promise<{generated: boolean, schemaSource: string, counts: Object, entries: Array, batches: Object}>}
  */
 async function generateOntology({
@@ -255,11 +296,16 @@ async function generateOntology({
   chatFn = callChatCompletion,
   tablesPerBatch = TABLES_PER_BATCH,
   relationsPerBatch = RELATIONS_PER_BATCH,
+  modality = null,
 } = {}) {
   const tables = (schema?.tables ?? []).filter((table) => !database || table.database === database);
   const relationships = (schema?.relationships ?? []).filter((rel) => !database || rel.fromDatabase === database);
+  const streams = modality?.streams ?? [];
+  const assets = modality?.assets ?? [];
+  const hasModality = streams.length > 0 || assets.length > 0;
 
-  if (tables.length === 0) {
+  // 只有多模态数据、没有关系表时也要能生成：传感器项目常常根本没有业务表
+  if (tables.length === 0 && !hasModality) {
     return {
       generated: false,
       schemaSource: 'none',
@@ -303,12 +349,20 @@ async function generateOntology({
     }
   }
 
-  // 其余五类都按表分批
+  // 关系型类别按表分批
   const tableKinds = KINDS.filter((kind) => CATEGORY_GUIDES[kind]?.scope === 'table');
   for (const kind of tableKinds) {
     for (const batch of chunk(tables, tablesPerBatch)) {
       await runBatch(kind, renderTableLines(batch));
     }
+  }
+
+  // 多模态类别按形态摘要分批：没有关系表时这两类就是全部输入
+  for (const batch of chunk(streams, MODALITY_PER_BATCH)) {
+    await runBatch('signal', renderStreamLines(batch), '本批时序信号');
+  }
+  for (const batch of chunk(assets, MODALITY_PER_BATCH)) {
+    await runBatch('asset', renderAssetLines(batch), '本批数据资产');
   }
 
   const deduped = dedupeEntries(entries);
