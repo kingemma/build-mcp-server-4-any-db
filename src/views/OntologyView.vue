@@ -93,6 +93,13 @@ const emptyForm = () => ({
   windowColumn: '',
   windowTz: '',
   windowPeriod: '',
+  // signal / asset
+  streamRef: '',
+  samplingHz: '',
+  aggregation: '',
+  assetRef: '',
+  assetMime: '',
+  assetExcerpt: '',
   // example
   notes: '',
   expectTables: '',
@@ -270,6 +277,12 @@ function startEdit(entry) {
     windowColumn: payload.window?.column ?? '',
     windowTz: payload.window?.tz ?? '',
     windowPeriod: payload.window?.period ?? '',
+    streamRef: payload.stream ?? '',
+    samplingHz: payload.samplingHz ?? '',
+    aggregation: payload.aggregation ?? '',
+    assetRef: payload.asset ?? '',
+    assetMime: payload.mime ?? '',
+    assetExcerpt: payload.excerpt ?? '',
     notes: payload.notes ?? '',
     expectTables: (payload.expect?.tables ?? []).join('，'),
     expectColumns: (payload.expect?.columns ?? []).join('，'),
@@ -372,6 +385,28 @@ function buildPayload() {
         period: current.windowPeriod,
       };
     }
+    return payload;
+  }
+
+  if (current.kind === 'signal') {
+    if (current.streamRef) payload.stream = current.streamRef;
+    if (current.unit) payload.unit = current.unit;
+    if (Number(current.samplingHz) > 0) payload.samplingHz = Number(current.samplingHz);
+    if (current.aggregation) payload.aggregation = current.aggregation;
+    if (current.windowColumn || current.windowTz || current.windowPeriod) {
+      payload.window = {
+        column: current.windowColumn,
+        tz: current.windowTz,
+        period: current.windowPeriod,
+      };
+    }
+    return payload;
+  }
+
+  if (current.kind === 'asset') {
+    if (current.assetRef) payload.asset = current.assetRef;
+    if (current.assetMime) payload.mime = current.assetMime;
+    if (current.assetExcerpt) payload.excerpt = current.assetExcerpt;
     return payload;
   }
 

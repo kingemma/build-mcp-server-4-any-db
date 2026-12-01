@@ -44,6 +44,8 @@ const KINDS = [
   { id: 'rule', labelKey: 'ontology.kinds.rule' },
   { id: 'metric', labelKey: 'ontology.kinds.metric' },
   { id: 'example', labelKey: 'ontology.kinds.example' },
+  { id: 'signal', labelKey: 'ontology.kinds.signal' },
+  { id: 'asset', labelKey: 'ontology.kinds.asset' },
 ];
 
 const SEVERITIES = ['info', 'warn', 'enforce'];
@@ -408,6 +410,50 @@ function applyRelationship(value) {
               :rows="3"
               :placeholder="t('ontology.form.graphqlHint')"
             />
+          </label>
+        </template>
+
+        <!-- 时序信号：引用多模态页登记的流，本体只写语义，不复制数据点 -->
+        <template v-if="form.kind === 'signal'">
+          <label class="field">
+            <span class="field__label">{{ t('ontology.form.streamRef') }}</span>
+            <el-input v-model="form.streamRef" size="small" placeholder="data_stream.id" />
+          </label>
+          <label class="field">
+            <span class="field__label">{{ t('ontology.form.unit') }}</span>
+            <el-input v-model="form.unit" size="small" :placeholder="t('ontology.form.unitHint')" />
+          </label>
+          <label class="field">
+            <span class="field__label">{{ t('ontology.form.samplingHz') }}</span>
+            <el-input-number v-model="form.samplingHz" :min="0" :precision="2" size="small" />
+          </label>
+          <label class="field">
+            <span class="field__label">{{ t('ontology.form.aggregation') }}</span>
+            <el-input v-model="form.aggregation" size="small" placeholder="avg / max / last" />
+          </label>
+          <label class="field">
+            <span class="field__label">{{ t('ontology.form.window') }}</span>
+            <el-input v-model="form.windowColumn" size="small" :placeholder="t('ontology.form.windowHint')" />
+          </label>
+          <label class="field">
+            <span class="field__label">{{ t('ontology.form.windowPeriod') }}</span>
+            <el-input v-model="form.windowPeriod" size="small" :placeholder="t('ontology.form.windowPeriodHint')" />
+          </label>
+        </template>
+
+        <!-- 数据资产：引用落盘文件，片段用于检索而不是原文全文 -->
+        <template v-if="form.kind === 'asset'">
+          <label class="field">
+            <span class="field__label">{{ t('ontology.form.assetRef') }}</span>
+            <el-input v-model="form.assetRef" size="small" placeholder="data_asset.id" />
+          </label>
+          <label class="field">
+            <span class="field__label">{{ t('ontology.form.assetMime') }}</span>
+            <el-input v-model="form.assetMime" size="small" placeholder="application/pdf" />
+          </label>
+          <label class="field field--wide">
+            <span class="field__label">{{ t('ontology.form.assetExcerpt') }}</span>
+            <el-input v-model="form.assetExcerpt" size="small" type="textarea" :rows="3" />
           </label>
         </template>
 

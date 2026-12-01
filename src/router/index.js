@@ -11,6 +11,7 @@ const McpView = () => import('../views/McpView.vue');
 const PermissionsView = () => import('../views/PermissionsView.vue');
 const OntologyView = () => import('../views/OntologyView.vue');
 const OntologyBuildView = () => import('../views/OntologyBuildView.vue');
+const ModalityView = () => import('../views/ModalityView.vue');
 const UsersView = () => import('../views/UsersView.vue');
 const PolicyView = () => import('../views/PolicyView.vue');
 const SettingsView = () => import('../views/SettingsView.vue');
@@ -32,6 +33,8 @@ export const routes = [
   // 本体构建：和「本体」并列的独立入口。前者维护、后者借助 LLM 从 schema 起草，
   // 两者操作同一份本体库，但动线不同（一个是手写、一个是生成），拆开更像两个页面。
   { path: '/ontology-build', name: 'ontologyBuild', component: OntologyBuildView, meta: { titleKey: 'nav.ontologyBuild.title', hintKey: 'nav.ontologyBuild.hint', icon: 'brain' } },
+  // 多模态数据：时序点与文件的入库入口；形态摘要会自动进入本体构建
+  { path: '/modality', name: 'modality', component: ModalityView, meta: { titleKey: 'nav.modality.title', hintKey: 'nav.modality.hint', icon: 'wave' } },
   { path: '/connect', name: 'connect', component: ConnectView, meta: { titleKey: 'nav.connect.title', hintKey: 'nav.connect.hint', icon: 'link' } },
   // 以下不是向导步骤，归到动线之后；Schema 放在这组最前——连接完最常看的就是它
   { path: '/schema', name: 'schema', component: SchemaView, meta: { titleKey: 'nav.schema.title', hintKey: 'nav.schema.hint', icon: 'table' } },

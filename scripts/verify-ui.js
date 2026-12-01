@@ -40,6 +40,7 @@ const PAGE_SHOTS = [
   { route: 'ontology', title: { 'zh-CN': '业务本体论', 'en-US': 'Business Ontology' } },
   { route: 'users', title: { 'zh-CN': '用户与组织', 'en-US': 'Users & Orgs' } },
   { route: 'policy', title: { 'zh-CN': '策略预览', 'en-US': 'Policy Preview' } },
+  { route: 'modality', title: { 'zh-CN': '多模态数据', 'en-US': 'Multimodal Data' } },
   { route: 'settings', title: { 'zh-CN': '设置', 'en-US': 'Settings' } },
 ];
 
@@ -1012,6 +1013,7 @@ async function main() {
           'MCP Client',
           '业务本体论',
           '本体构建',
+          '多模态数据',
           '接入 AI',
           'Schema 浏览器',
           '运行状态',

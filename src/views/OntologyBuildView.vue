@@ -21,6 +21,8 @@ const KINDS = [
   { id: 'rule', labelKey: 'ontology.kinds.rule' },
   { id: 'metric', labelKey: 'ontology.kinds.metric' },
   { id: 'example', labelKey: 'ontology.kinds.example' },
+  { id: 'signal', labelKey: 'ontology.kinds.signal' },
+  { id: 'asset', labelKey: 'ontology.kinds.asset' },
 ];
 const RENDER_ORDER = KINDS.map((k) => k.id);
 
